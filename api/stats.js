@@ -2,6 +2,7 @@
 //   GET /api/stats?name=Name&tag=TAG&region=na&platform=pc            -> current rank + wins/games per act
 //   GET /api/stats?view=weekly&name=Name&tag=TAG&region=na            -> recent competitive games with dates and results
 //   GET /api/stats?view=account&name=Name&tag=TAG                     -> player card art and account level
+//   GET /api/stats?view=mmr&name=Name&tag=TAG&region=na&platform=pc   -> saved rank history (rank and RR after each game)
 // Data comes from the HenrikDev Valorant API. The key lives in the HENRIK_API_KEY
 // environment variable, so visitors never see it.
 
@@ -96,9 +97,26 @@ module.exports = async (req, res) => {
   if (!REGIONS.has(region)) return send(res, 400, { error: "bad_region", message: "Region must be one of: na, eu, ap, kr, latam, br." });
 
   const n = encodeURIComponent(name), t = encodeURIComponent(tag);
-  const view = q.view === "weekly" ? "weekly" : q.view === "account" ? "account" : "ranked";
+  const view = ["weekly", "account", "mmr"].includes(q.view) ? q.view : "ranked";
+
+  if (view === "mmr") {
+    // Saved rank history. Try v1 first, then v2, since HenrikDev serves both.
+    let out = await henrik(`https://api.henrikdev.xyz/valorant/v1/stored-mmr-history/${region}/${encodeURIComponent(name)}/${encodeURIComponent(tag)}`, key);
+    if (out.error && out.error[0] === 404) out = await henrik(`https://api.henrikdev.xyz/valorant/v2/stored-mmr-history/${region}/${platform}/${encodeURIComponent(name)}/${encodeURIComponent(tag)}`, key);
+    if (out.error) { const [status, error, message, cache] = out.error; return send(res, status, { error, message }, cache); }
+    const list = Array.isArray(out.data) ? out.data : Array.isArray(out.data.history) ? out.data.history : [];
+    const history = [];
+    for (const e of list) {
+      const t = Date.parse(e && e.date);
+      if (Number.isNaN(t) || !e.tier || !Number.isInteger(e.elo)) continue;
+      const rr = Number.isInteger(e.ranking_in_tier) ? e.ranking_in_tier : Number.isInteger(e.rr) ? e.rr : null;
+      history.push({ date: new Date(t).toISOString(), rank: e.tier.name ? String(e.tier.name) : null, tierId: Number.isInteger(e.tier.id) ? e.tier.id : null, rr, elo: e.elo, act: e.season && e.season.short ? String(e.season.short) : null });
+    }
+    return send(res, 200, { history, fetchedAt: new Date().toISOString() }, "s-maxage=300, stale-while-revalidate=900");
+  }
+
   const url = view === "weekly"
-    ? `https://api.henrikdev.xyz/valorant/v1/stored-matches/${region}/${n}/${t}?mode=competitive&size=150`
+    ? `https://api.henrikdev.xyz/valorant/v1/stored-matches/${region}/${n}/${t}?mode=competitive&size=300`
     : view === "account"
       ? `https://api.henrikdev.xyz/valorant/v1/account/${n}/${t}`
       : `https://api.henrikdev.xyz/valorant/v3/mmr/${region}/${platform}/${n}/${t}`;
